@@ -1,0 +1,741 @@
+// NexFleet - Schema base (Fundação)
+// Multi-tenant + RBAC + Auditoria + Soft Delete
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------------------------------
+// TENANT (Empresa cliente do SaaS)
+// ------------------------------------------------------
+model Company {
+  id        String   @id @default(uuid())
+  name      String
+  cnpj      String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+
+  users      User[]
+  vehicles   Vehicle[]
+  implements Implement[]
+  drivers    Driver[]
+  trips      Trip[]
+  maintenancePlans  MaintenancePlan[]
+  maintenanceOrders MaintenanceOrder[]
+  stockLocations    StockLocation[]
+  warehouseItems    WarehouseItem[]
+  stockMovements    StockMovement[]
+  suppliers         Supplier[]
+  purchaseOrders    PurchaseOrder[]
+  fuelStations      FuelStation[]
+  fuelRecords       FuelRecord[]
+  tires             Tire[]
+  tireInstallations TireInstallation[]
+  tollExpenses      TollExpense[]
+
+  @@map("companies")
+}
+
+// ------------------------------------------------------
+// USUÁRIOS
+// ------------------------------------------------------
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  deletedAt    DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  roles       UserRole[]
+  refreshTokens RefreshToken[]
+  auditLogs   AuditLog[]
+  driver      Driver?
+  stockMovements StockMovement[]
+
+  @@index([companyId])
+  @@map("users")
+}
+
+// ------------------------------------------------------
+// RBAC — Roles e Permissions
+// ------------------------------------------------------
+model Role {
+  id        String   @id @default(uuid())
+  name      String   @unique // ex: ADMIN, GESTOR, MOTORISTA, OFICINA
+  description String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users       UserRole[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  key         String   @unique // ex: "fleet:read", "fleet:write", "maintenance:approve"
+  description String?
+  createdAt   DateTime @default(now())
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model UserRole {
+  userId String
+  roleId String
+
+  user User @relation(fields: [userId], references: [id])
+  role Role @relation(fields: [roleId], references: [id])
+
+  assignedAt DateTime @default(now())
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id])
+  permission Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// ------------------------------------------------------
+// AUTENTICAÇÃO
+// ------------------------------------------------------
+model RefreshToken {
+  id        String   @id @default(uuid())
+  tokenHash String
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+// ------------------------------------------------------
+// FROTA
+// ------------------------------------------------------
+enum VehicleType {
+  CAVALO_MECANICO
+  TRUCK
+  VAN
+  ONIBUS
+  UTILITARIO
+  OUTRO
+}
+
+enum VehicleStatus {
+  ATIVO
+  EM_MANUTENCAO
+  INATIVO
+  VENDIDO
+}
+
+enum FuelType {
+  DIESEL_S10
+  DIESEL_S500
+  GASOLINA
+  ETANOL
+  FLEX
+  GNV
+  ELETRICO
+}
+
+enum ImplementType {
+  SEMIRREBOQUE
+  REBOQUE
+  BITREM
+  RODOTREM
+  OUTRO
+}
+
+model Vehicle {
+  id              String        @id @default(uuid())
+  plate           String
+  renavam         String
+  chassis         String
+  brand           String
+  model           String
+  manufactureYear Int
+  modelYear       Int
+  type            VehicleType
+  fuelType        FuelType
+  capacityKg      Float?
+  odometerKm      Float         @default(0)
+  status          VehicleStatus @default(ATIVO)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  deletedAt       DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  implements Implement[]
+  driver     Driver?
+  trips      Trip[]
+  maintenancePlans  MaintenancePlan[]
+  maintenanceOrders MaintenanceOrder[]
+  fuelRecords       FuelRecord[]
+  tireInstallations TireInstallation[]
+  tollExpenses      TollExpense[]
+
+  @@unique([companyId, plate])
+  @@unique([companyId, renavam])
+  @@index([companyId, status])
+  @@map("vehicles")
+}
+
+model Implement {
+  id         String        @id @default(uuid())
+  plate      String
+  type       ImplementType
+  capacityKg Float?
+  status     VehicleStatus @default(ATIVO)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+  deletedAt  DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  vehicleId String?
+  vehicle   Vehicle? @relation(fields: [vehicleId], references: [id])
+
+  trips Trip[]
+
+  @@unique([companyId, plate])
+  @@index([companyId, status])
+  @@map("implements")
+}
+
+// ------------------------------------------------------
+// MOTORISTAS
+// ------------------------------------------------------
+enum DriverStatus {
+  DISPONIVEL
+  EM_VIAGEM
+  FOLGA
+  FERIAS
+  SUSPENSO
+  INATIVO
+}
+
+enum CnhCategory {
+  A
+  B
+  C
+  D
+  E
+  AB
+  AC
+  AD
+  AE
+}
+
+model Driver {
+  id            String       @id @default(uuid())
+  name          String
+  cpf           String
+  phone         String
+  birthDate     DateTime
+  admissionDate DateTime
+  cnhNumber     String
+  cnhCategory   CnhCategory
+  cnhExpiration DateTime
+  status        DriverStatus @default(DISPONIVEL)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  deletedAt     DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  userId String? @unique
+  user   User?   @relation(fields: [userId], references: [id])
+
+  currentVehicleId String?  @unique
+  currentVehicle   Vehicle? @relation(fields: [currentVehicleId], references: [id])
+
+  trips Trip[]
+  fuelRecords FuelRecord[]
+
+  @@unique([companyId, cpf])
+  @@unique([companyId, cnhNumber])
+  @@index([companyId, status])
+  @@map("drivers")
+}
+
+// ------------------------------------------------------
+// VIAGENS
+// ------------------------------------------------------
+enum TripStatus {
+  PLANEJADA
+  EM_ANDAMENTO
+  CONCLUIDA
+  CANCELADA
+}
+
+model Trip {
+  id                 String     @id @default(uuid())
+  originAddress      String
+  destinationAddress String
+  cargoDescription   String?
+  cargoWeightKg      Float?
+  scheduledStart     DateTime
+  scheduledEnd       DateTime?
+  actualStart        DateTime?
+  actualEnd          DateTime?
+  startOdometerKm    Float?
+  endOdometerKm      Float?
+  distanceKm         Float?
+  notes              String?
+  status             TripStatus @default(PLANEJADA)
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+  deletedAt          DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id])
+
+  driverId String
+  driver   Driver  @relation(fields: [driverId], references: [id])
+
+  implementId String?
+  implement   Implement? @relation(fields: [implementId], references: [id])
+
+  tollExpenses TollExpense[]
+
+  @@index([companyId, status])
+  @@index([driverId])
+  @@index([vehicleId])
+  @@map("trips")
+}
+
+// ------------------------------------------------------
+// OFICINA / MANUTENÇÃO
+// ------------------------------------------------------
+enum MaintenanceType {
+  PREVENTIVA
+  CORRETIVA
+}
+
+enum MaintenanceOrderStatus {
+  ABERTA
+  EM_EXECUCAO
+  CONCLUIDA
+  CANCELADA
+}
+
+model MaintenancePlan {
+  id                String   @id @default(uuid())
+  description       String // ex: "Troca de óleo e filtro"
+  intervalKm        Int?
+  intervalDays      Int?
+  nextDueKm         Float?
+  nextDueDate       DateTime?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  deletedAt         DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id])
+
+  orders MaintenanceOrder[]
+
+  @@index([companyId, vehicleId])
+  @@map("maintenance_plans")
+}
+
+model MaintenanceOrder {
+  id             String                  @id @default(uuid())
+  type           MaintenanceType
+  problemDescription String
+  status         MaintenanceOrderStatus  @default(ABERTA)
+  mechanicName   String?
+  openedAt       DateTime                @default(now())
+  startedAt      DateTime?
+  completedAt    DateTime?
+  odometerKm     Float?
+  totalCost      Float                   @default(0)
+  notes          String?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  deletedAt      DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id])
+
+  planId String?
+  plan   MaintenancePlan? @relation(fields: [planId], references: [id])
+
+  items MaintenanceItem[]
+
+  @@index([companyId, status])
+  @@index([vehicleId])
+  @@map("maintenance_orders")
+}
+
+model MaintenanceItem {
+  id         String   @id @default(uuid())
+  name       String // peça ou serviço
+  quantity   Float
+  unitCost   Float
+  createdAt  DateTime @default(now())
+
+  orderId String
+  order   MaintenanceOrder @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@map("maintenance_items")
+}
+
+// ------------------------------------------------------
+// ALMOXARIFADO
+// ------------------------------------------------------
+enum StockMovementType {
+  ENTRADA
+  SAIDA
+  AJUSTE
+}
+
+enum AbcClass {
+  A
+  B
+  C
+  NAO_CLASSIFICADO
+}
+
+model StockLocation {
+  id        String   @id @default(uuid())
+  code      String // ex: "A1-P3" (corredor A1, prateleira 3)
+  description String?
+  createdAt DateTime @default(now())
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  items WarehouseItem[]
+
+  @@unique([companyId, code])
+  @@map("stock_locations")
+}
+
+model WarehouseItem {
+  id            String   @id @default(uuid())
+  sku           String
+  barcode       String?
+  name          String
+  description   String?
+  unit          String // ex: "UN", "L", "KG"
+  category      String?
+  minStock      Float    @default(0)
+  currentStock  Float    @default(0)
+  averageCost   Float    @default(0)
+  abcClass      AbcClass @default(NAO_CLASSIFICADO)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  deletedAt     DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  locationId String?
+  location   StockLocation? @relation(fields: [locationId], references: [id])
+
+  movements StockMovement[]
+  purchaseOrderItems PurchaseOrderItem[]
+  fuelRecords FuelRecord[]
+
+  @@unique([companyId, sku])
+  @@unique([companyId, barcode])
+  @@index([companyId, abcClass])
+  @@map("warehouse_items")
+}
+
+model StockMovement {
+  id         String            @id @default(uuid())
+  type       StockMovementType
+  quantity   Float
+  unitCost   Float
+  reason     String?
+  // Referência genérica opcional para vincular a movimentação a outra entidade
+  // (ex: uma Ordem de Serviço de manutenção) sem acoplar os módulos entre si.
+  referenceType String?
+  referenceId   String?
+  createdAt  DateTime          @default(now())
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  itemId String
+  item   WarehouseItem @relation(fields: [itemId], references: [id])
+
+  createdById String?
+  createdBy   User?  @relation(fields: [createdById], references: [id])
+
+  @@index([companyId, itemId])
+  @@map("stock_movements")
+}
+
+// ------------------------------------------------------
+// COMPRAS
+// ------------------------------------------------------
+enum PurchaseOrderStatus {
+  RASCUNHO
+  APROVADO
+  PARCIALMENTE_RECEBIDO
+  RECEBIDO
+  CANCELADO
+}
+
+model Supplier {
+  id        String   @id @default(uuid())
+  name      String
+  document  String // CNPJ ou CPF
+  email     String?
+  phone     String?
+  address   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  purchaseOrders PurchaseOrder[]
+
+  @@unique([companyId, document])
+  @@map("suppliers")
+}
+
+model PurchaseOrder {
+  id          String              @id @default(uuid())
+  status      PurchaseOrderStatus @default(RASCUNHO)
+  totalValue  Float               @default(0)
+  notes       String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  approvedAt  DateTime?
+  deletedAt   DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  supplierId String
+  supplier   Supplier @relation(fields: [supplierId], references: [id])
+
+  items PurchaseOrderItem[]
+
+  @@index([companyId, status])
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderItem {
+  id               String  @id @default(uuid())
+  quantityOrdered  Float
+  quantityReceived Float   @default(0)
+  unitCost         Float
+
+  orderId String
+  order   PurchaseOrder @relation(fields: [orderId], references: [id])
+
+  itemId String
+  item   WarehouseItem @relation(fields: [itemId], references: [id])
+
+  @@index([orderId])
+  @@map("purchase_order_items")
+}
+
+// ------------------------------------------------------
+// COMBUSTÍVEL
+// ------------------------------------------------------
+model FuelStation {
+  id        String   @id @default(uuid())
+  name      String
+  document  String? // CNPJ, opcional (posto interno pode não ter)
+  address   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  records FuelRecord[]
+
+  @@map("fuel_stations")
+}
+
+model FuelRecord {
+  id            String   @id @default(uuid())
+  fuelType      FuelType
+  liters        Float
+  pricePerLiter Float
+  totalCost     Float
+  odometerKm    Float
+  isFullTank    Boolean  @default(true)
+  notes         String?
+  createdAt     DateTime @default(now())
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id])
+
+  driverId String?
+  driver   Driver?  @relation(fields: [driverId], references: [id])
+
+  stationId String?
+  station   FuelStation? @relation(fields: [stationId], references: [id])
+
+  // Preenchido apenas quando o abastecimento consome de um tanque próprio
+  // controlado pelo Almoxarifado (gera StockMovement de SAIDA automaticamente).
+  warehouseItemId String?
+  warehouseItem   WarehouseItem? @relation(fields: [warehouseItemId], references: [id])
+
+  @@index([companyId, vehicleId])
+  @@map("fuel_records")
+}
+
+// ------------------------------------------------------
+// PNEUS
+// ------------------------------------------------------
+enum TireStatus {
+  NOVO
+  EM_USO
+  RECAPADO
+  SUCATEADO
+}
+
+model Tire {
+  id            String     @id @default(uuid())
+  serialNumber  String // "fogo" do pneu
+  brand         String
+  model         String
+  size          String // ex: "295/80R22.5"
+  purchaseCost  Float
+  purchaseDate  DateTime
+  status        TireStatus @default(NOVO)
+  retreadCount  Int        @default(0)
+  totalLifeKm   Float      @default(0) // acumulado de todos os trechos rodados
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  deletedAt     DateTime?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  installations TireInstallation[]
+
+  @@unique([companyId, serialNumber])
+  @@index([companyId, status])
+  @@map("tires")
+}
+
+model TireInstallation {
+  id            String    @id @default(uuid())
+  position      String // ex: "DIANTEIRA_ESQUERDA", "TRASEIRA_DIREITA_EXTERNA"
+  installedAt   DateTime  @default(now())
+  removedAt     DateTime?
+  kmAtInstall   Float
+  kmAtRemoval   Float?
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  tireId String
+  tire   Tire @relation(fields: [tireId], references: [id])
+
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id])
+
+  @@index([companyId, vehicleId])
+  @@index([tireId])
+  @@map("tire_installations")
+}
+
+// ------------------------------------------------------
+// PEDÁGIOS
+// ------------------------------------------------------
+enum TollPaymentMethod {
+  TAG
+  DINHEIRO
+  CARTAO
+}
+
+model TollExpense {
+  id            String            @id @default(uuid())
+  plazaName     String // nome da praça de pedágio
+  highway       String?
+  amount        Float
+  paymentMethod TollPaymentMethod @default(TAG)
+  occurredAt    DateTime          @default(now())
+  notes         String?
+  createdAt     DateTime          @default(now())
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id])
+
+  tripId String?
+  trip   Trip?   @relation(fields: [tripId], references: [id])
+
+  @@index([companyId, vehicleId])
+  @@map("toll_expenses")
+}
+
+// ------------------------------------------------------
+// AUDITORIA (LGPD / rastreabilidade)
+// ------------------------------------------------------
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String   // ex: "USER_LOGIN", "FLEET_VEHICLE_CREATED"
+  entity     String   // ex: "Vehicle"
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}
